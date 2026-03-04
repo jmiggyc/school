@@ -1,0 +1,258 @@
+Likely Quiz Question Bank (with answers)
+
+1) What exact line generates the square wave output?
+Answer:
+In System 1, the square wave is generated in `S1_AudioSquare.c` by:
+`PA2_MASKED ^= PA2_BIT;`
+This is inside `S1_Task()`, which toggles PA2 every SysTick interrupt.
+
+2) What exact line outputs a sinusoidal sample to the DAC?
+Answer:
+In System 2, the DAC sample output line in `S2_AudioDAC.c` is:
+`DAC_OUT = (DAC_OUT & ~DAC_MASK) | (Sine64[idx] & DAC_MASK);`
+This sends the current sample from the 64-entry sine table to PB0–PB5.
+
+3) Where is SysTick used to satisfy the “timer interrupt” requirement?
+Answer:
+The timer interrupt requirement is satisfied in `SysTick.c`. The main ISR is:
+`void SysTick_Handler(void){ if(SysTickTask){ SysTickTask(); } }`
+This means SysTick interrupts repeatedly call the currently selected audio task.
+Also important:
+`SysTick_SetReload(reload);`
+`SysTick_Start();`
+`SysTick_Stop();`
+
+4) Where are the keys configured to interrupt on press AND release?
+Answer:
+In `Keys_PC4_7.c`, inside `Keys_Init_Disarmed()`:
+`GPIO_PORTC_IBE_R |= 0xF0;`
+That enables both-edge interrupts on PC4–PC7, so the code gets an interrupt on both button press and button release.
+
+5) Where is the Piano/Auto-play mode toggled?
+Answer:
+In `Main.c`, inside `GPIOPortF_Handler()` when SW1 is pressed:
+`g_mode ^= 1;`
+That flips the mode between:
+`MODE_PIANO`
+`MODE_AUTOPLAY`
+
+6) Where is the octave incremented and wrapped across 3 octaves?
+Answer:
+In `Main.c`, inside the SW2 handling section when in Piano mode:
+`g_octave = (uint8_t)((g_octave + 1) % 3);`
+This wraps the octave through 0, 1, and 2.
+
+7) Where are songs stored, and how does the code detect end-of-song?
+Answer:
+Songs are stored in `Songs.c` in:
+`NTyp mysong[][255] = { ... };`
+The code detects the end of a song because each song ends with:
+`0,0`
+And the autoplay loop checks:
+`while(mysong[songStart][i].delay)`
+So when `.delay == 0`, the song is over.
+
+8) How does the code restart immediately when SW2 changes song?
+Answer:
+In `Main.c`, when SW2 is pressed during Auto-play:
+`g_song = (uint8_t)((g_song + 1) % SONG_COUNT);`
+`g_forceExit = 1;`
+`g_forceExit = 1` forces the autoplay loop to stop immediately so the new song can begin right away.
+
+9) Why does System 2 use `sampleRate = noteHz * 64`?
+Answer:
+Because one full sine wave cycle uses 64 samples from `Sine64[]`.
+So if you want the output tone to be `noteHz`, the DAC must output:
+`64 samples/cycle × noteHz cycles/second`
+That is why the code does:
+`uint32_t sampleRate = hz * 64UL;`
+
+10) Where is the bus clock set to 25MHz and why do we scale from 16MHz?
+Answer:
+The 25 MHz bus clock is defined in `PLL.h`:
+`#define SYSDIV2 15`
+`#define BUSCLK_HZ 25000000UL`
+The code scales from 16 MHz because the original tone table and delay calibration were based on a 16 MHz clock, but the board now runs at 25 MHz.
+That is why `ScaleFrom16MHz()` is used:
+`uint32_t reload = ScaleFrom16MHz(reload16);`
+
+Super-fast memorize list turned into Q&A
+
+What line creates the square wave in System 1?
+Answer:
+`PA2_MASKED ^= PA2_BIT;`
+
+What line outputs the sine-table sample in System 2?
+Answer:
+`DAC_OUT = (DAC_OUT & ~DAC_MASK) | (Sine64[idx] & DAC_MASK);`
+
+What is the SysTick ISR line you should remember?
+Answer:
+`SysTick_Handler() -> if(SysTickTask){ SysTickTask(); }`
+
+What line toggles Piano/Auto-play mode?
+Answer:
+`g_mode ^= 1;`
+
+What line cycles the octave?
+Answer:
+`g_octave = (uint8_t)((g_octave + 1) % 3);`
+
+What line cycles the song?
+Answer:
+`g_song = (uint8_t)((g_song + 1) % SONG_COUNT);`
+
+What variable/line causes immediate Auto-play restart?
+Answer:
+`g_forceExit = 1;`
+
+What line makes release stop immediately?
+Answer:
+`GPIO_PORTC_IBE_R |= 0xF0;`
+Because it enables both-edge interrupts.
+
+Where are songs stored?
+Answer:
+In `mysong[][255]` in `Songs.c`, ending with `0,0`.
+
+Other likely quiz questions, with answers
+
+11) What code connects SysTick interrupts to the square-wave output?
+Answer:
+In `S1_AudioSquare.c`:
+`SysTick_SetTask(S1_Task);`
+inside `S1_Audio_Select()`.
+
+12) What code connects SysTick interrupts to the DAC waveform output?
+Answer:
+In `S2_AudioDAC.c`:
+`SysTick_SetTask(S2_Task);`
+inside `S2_Audio_Select()`.
+
+13) Where is the tone frequency set in System 1?
+Answer:
+In `S1_Audio_PlayToneIndex()`:
+`uint32_t reload16 = Tone_Tab[toneIndex];`
+`uint32_t reload   = ScaleFrom16MHz(reload16);`
+`SysTick_SetReload(reload);`
+`SysTick_Start();`
+
+14) Where is the tone frequency set in System 2?
+Answer:
+In `S2_Audio_PlayToneIndex()`:
+`uint32_t hz = NoteHz_FromToneTab16(toneIndex);`
+`uint32_t sampleRate = hz * 64UL;`
+`uint32_t reload = BUSCLK_HZ / sampleRate;`
+`SysTick_SetReload(reload);`
+`SysTick_Start();`
+
+15) Does note frequency use SysTick hardware timer?
+Answer:
+Yes.
+The pitch/frequency uses the SysTick hardware timer, because the code changes the SysTick reload value to control waveform update speed.
+
+16) What controls the note duration?
+Answer:
+The duration is controlled by the software busy-wait delay in:
+`Delay_0p1s_Abortable(...)`
+It uses loop-based delays, not SysTick duration timing.
+
+17) Why is the delay called “abortable”?
+Answer:
+Because it can stop early if:
+the mode changes,
+`g_forceExit` is set,
+or the selected song changes.
+It checks those conditions during the delay instead of always waiting the full time.
+
+18) Where are the 4 keys mapped to C, D, E, and F?
+Answer:
+In `Main.c`, inside `KeyToToneIndex()`:
+`static const uint8_t base[4] = { 0,1,2,3 };`
+That maps the four keys to the first four note slots: C, D, E, F.
+
+19) Where is the key press/release handled for Piano mode?
+Answer:
+In `GPIOPortC_Handler()` in `Main.c`:
+if no key is pressed: `StopTone();`
+otherwise: `StartTone(KeyToToneIndex(k, g_octave));`
+
+20) Where does entering Auto-play reset the song list back to the start?
+Answer:
+In `GPIOPortF_Handler()` when SW1 toggles the mode:
+`if(g_mode == MODE_AUTOPLAY){ g_song = 0; }`
+
+21) Where is the DAC waveform table stored?
+Answer:
+In `S2_AudioDAC.c`:
+`static const uint8_t Sine64[64] = { ... };`
+
+22) Why does the DAC waveform index use `& 63`?
+Answer:
+Because there are 64 samples, so:
+`idx = (idx + 1) & 63;`
+wraps the index from 63 back to 0 efficiently.
+
+23) Where are the DAC pins configured?
+Answer:
+In `S2_AudioDAC.c`, inside `S2_Audio_Init()`:
+`GPIO_PORTB_DIR_R |= 0x3F;`
+`GPIO_PORTB_DEN_R |= 0x3F;`
+`GPIO_PORTB_AFSEL_R &= ~0x3F;`
+This configures PB0–PB5 as digital outputs for the DAC.
+
+24) Where is the speaker pin configured for System 1?
+Answer:
+In `S1_AudioSquare.c`, inside `S1_Audio_Init()`:
+`GPIO_PORTA_DIR_R |= 0x04;`
+`GPIO_PORTA_DEN_R |= 0x04;`
+`GPIO_PORTA_AFSEL_R &= ~0x04;`
+This configures PA2 as the square-wave output pin.
+
+25) Where do the note values/reload values come from?
+Answer:
+From `Tone_Tab[]` in `Songs.c`:
+`const uint32_t Tone_Tab[] = { ... };`
+
+26) How does the code change octave for a song/note?
+Answer:
+It uses this pattern:
+`base = idx % 7;`
+`shifted = base + 7*octave;`
+That works because the tone table is arranged in groups of 7 notes per octave.
+
+27) What parts are shared by both systems?
+Answer:
+Both systems share:
+`SysTick.c/h`
+`Keys_PC4_7.c/h`
+`Switches.c/h`
+`PLL.c/h`
+`Songs.c/h`
+mode logic in `Main.c`
+song and octave handling
+
+The main difference is only the audio generation module:
+System 1 -> `S1_AudioSquare.c`
+System 2 -> `S2_AudioDAC.c`
+
+28) What makes the system satisfy the GPIO interrupt requirement?
+Answer:
+The interrupt setup in:
+`Keys_PC4_7.c` for Port C keys
+`Switches.c` for Port F switches
+
+Specifically:
+PC4–PC7 use GPIO interrupts
+PF4 and PF0 use GPIO interrupts
+
+29) What makes the system satisfy the timer interrupt requirement?
+Answer:
+The SysTick interrupt system in `SysTick.c`, especially:
+`SysTick_Handler()`
+which repeatedly calls the waveform generation task.
+
+30) What is the difference between System 1 and System 2 frequency generation?
+Answer:
+System 1: SysTick controls how fast PA2 toggles, producing a square wave directly.
+System 2: SysTick controls how fast DAC samples are output, and 64 samples make one waveform cycle.

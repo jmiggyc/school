@@ -1,0 +1,280 @@
+CECS 447 Project 1 Digital Piano — Implementation Quiz Study Notes
+(Prepared from your pasted System 1 + System 2 code + project requirements)
+
+============================================================
+1) Big picture: what the assignment requires (and what your code does)
+============================================================
+Your Project 1 Digital Piano implementation must support:
+
+- Two sound-generation systems on TM4C123:
+  System 1: Square-wave digital output (GPIO toggling).
+  System 2: Sinusoidal-like output using a 6-bit R/2R DAC (PB0–PB5) with a 64-sample table.
+
+- Two modes:
+  Piano mode (press-and-hold plays; release stops).
+  Auto-play mode (plays a selected song continuously).
+
+- Controls:
+  4 push buttons as keys (PC4–PC7) for notes C, D, E, F.
+  Switch 1 (PF4) toggles Piano/Auto-play.
+  Switch 2 (PF0) cycles octave in Piano mode; cycles song in Auto-play mode.
+
+- Notes across 3 octaves (Lower/Middle/Upper) and songs stored as tables.
+
+- Must use interrupts:
+  GPIO interrupts for keys and switches.
+  A timer interrupt for waveform generation (SysTick in your implementation).
+
+============================================================
+2) Core control logic (where requirements appear in software)
+============================================================
+File: Main.c (both systems)
+
+State variables that directly represent requirements:
+- g_mode      : MODE_PIANO (0) vs MODE_AUTOPLAY (1)
+- g_octave    : 0,1,2 corresponding to the three octaves
+- g_song      : selected song index (0..SONG_COUNT-1)
+- g_forceExit : forces the autoplay loop to exit immediately (for responsive switching)
+- g_keyDown / g_keyToneIndex : track whether a key is being held and which tone is active
+
+Key helper functions (quiz targets):
+- KeyToToneIndex(key, octave)
+    base mapping for 4 keys: {0,1,2,3} meaning C,D,E,F
+    octave shift: base[key] + 7*octave
+
+- StartTone(toneIndex) / StopTone()
+    start/stop audio + LED feedback
+
+============================================================
+3) Piano mode: press-and-hold plays, release stops (very quiz-worthy)
+============================================================
+File: Main.c
+Interrupt handler: GPIOPortC_Handler()
+
+What happens:
+- Reads which key is pressed using Keys_GetOneKey().
+- If no key pressed (0xFF): StopTone().
+- If a key is pressed: StartTone(KeyToToneIndex(k, g_octave)).
+
+Why release stops immediately:
+File: Keys_PC4_7.c
+In Keys_Init_Disarmed():
+- GPIO_PORTC_IBE_R |= 0xF0;
+This enables BOTH-edge interrupts on PC4–PC7, so you get an interrupt on press AND on release.
+
+Likely quiz prompts:
+- “Which code makes release stop sound immediately?”
+- “Where is the press-and-hold requirement implemented?”
+
+============================================================
+4) Switches: mode toggle, octave cycle, song cycle (quiz hot spots)
+============================================================
+File: Main.c
+Interrupt handler: GPIOPortF_Handler()
+
+Debounce:
+- Debounce_2ms() is called after Port F interrupt to reduce switch bounce effects.
+
+SW1 (PF4): toggle Piano/Auto-play
+- if(Switches_SW1_Raw() == 0) { ... }
+    StopTone();
+    g_mode ^= 1;         // toggles mode
+    g_forceExit = 1;     // forces autoplay loop to exit immediately
+    if(entering autoplay) g_song = 0;  // restart song list when entering autoplay
+
+SW2 (PF0): octave in Piano mode, song in Auto-play mode
+- if(Switches_SW2_Raw() == 0) { ... }
+
+Piano mode behavior:
+    g_octave = (g_octave + 1) % 3;
+    LED_GreenBlink();
+    If a key is held, retune immediately by recomputing tone index and calling StartTone().
+
+Auto-play mode behavior:
+    g_song = (g_song + 1) % SONG_COUNT;
+    g_forceExit = 1;  // restart immediately with new song
+
+Likely quiz prompts:
+- “Where is the mode changed?”
+- “Where is octave selection handled?”
+- “Where is song selection handled?”
+- “What variable causes autoplay to restart immediately?”
+
+============================================================
+5) Auto-play: song tables, note durations, immediate responsiveness
+============================================================
+Songs storage:
+File: Songs.c
+- NTyp mysong[][255] holds note/delay pairs for each song.
+- Songs end with 0,0; autoplay loops stop when mysong[...][i].delay == 0.
+
+Song IDs and count:
+File: Songs.h
+- SONG_MARY, SONG_TWINKLE, SONG_HBDAY, SONG_RETRO
+- SONG_COUNT = 4
+
+Auto-play loop implementation:
+File: Audio.c (both systems) or local AutoPlayLoop in System 2 Main.c
+
+Key idea: responsiveness during delays
+- Delay_0p1s_Abortable(units, modePtr, forceExitPtr, songSelPtr, songStart)
+  Splits each 0.1s into 10 chunks and checks:
+    *modePtr != AUTOPLAY?
+    *forceExitPtr set?
+    *songSelPtr changed?
+  This allows instant reaction to SW1/SW2 instead of waiting for a long blocking delay.
+
+Likely quiz prompts:
+- “How does the code respond quickly to switch presses during auto-play?”
+- “Why is the delay split into small chunks?”
+- “How does the code detect the end of a song?”
+
+============================================================
+6) Shared SysTick framework (timer interrupt requirement)
+============================================================
+File: SysTick.c
+
+Key functions:
+- SysTick_SetTask(void (*task)(void))  : sets callback function pointer
+- SysTick_SetReload(reload)            : sets NVIC_ST_RELOAD_R = reload - 1
+- SysTick_Start() / SysTick_Stop()     : enable/disable SysTick
+- SysTick_Handler()                    : called every SysTick interrupt
+    if(SysTickTask) SysTickTask();
+
+Why quiz loves this:
+- This satisfies the “timer interrupt” requirement.
+- Both System 1 and System 2 share this mechanism by installing different tasks.
+
+Likely quiz prompts:
+- “Where is the timer ISR?”
+- “How can the same SysTick module drive both audio systems?”
+
+============================================================
+7) System 1: Square wave generation on PA2
+============================================================
+File: S1_AudioSquare.c
+
+GPIO setup (speaker pin):
+- S1_Audio_Init() configures PA2 as a digital output.
+
+Square wave generator (most important line):
+- static void S1_Task(void){ PA2_MASKED ^= PA2_BIT; }
+This toggles PA2 at every SysTick interrupt, producing a square wave.
+
+Connect SysTick to the square-wave task:
+- S1_Audio_Select() calls SysTick_SetTask(S1_Task).
+
+Setting the tone frequency:
+- S1_Audio_PlayToneIndex(toneIndex):
+    reload16 = Tone_Tab[toneIndex];       // values derived for 16MHz base
+    reload   = ScaleFrom16MHz(reload16);  // scales to BUSCLK_HZ (25MHz)
+    SysTick_SetReload(reload);
+    SysTick_Start();
+
+Silence:
+- S1_Audio_Silence():
+    SysTick_Stop();
+    PA2_MASKED &= ~PA2_BIT;
+
+Likely quiz prompts:
+- “Which line creates the square wave?”
+- “Where is the note frequency determined?”
+- “Why scale from 16MHz?”
+
+============================================================
+8) System 2: Sinusoidal-like output using 6-bit DAC on PB0–PB5
+============================================================
+File: S2_AudioDAC.c
+
+Waveform table:
+- static const uint8_t Sine64[64] = { ... };
+
+DAC output line (most important line):
+- DAC_OUT = (DAC_OUT & ~DAC_MASK) | (Sine64[idx] & DAC_MASK);
+
+Waveform index increment / wrap:
+- idx = (idx + 1) & 63;   // wraps 0..63 because 64 samples
+
+Connect SysTick to DAC output task:
+- S2_Audio_Select() calls SysTick_SetTask(S2_Task).
+
+Convert tone index to intended note frequency:
+- NoteHz_FromToneTab16(toneIndex):
+    hz = BASECLK_HZ / (2*Tone_Tab[toneIndex])
+This uses the original System 1 relationship to infer Hz from the reload table.
+
+Set SysTick to output samples at correct sample rate:
+- S2_Audio_PlayToneIndex(toneIndex):
+    sampleRate = hz * 64;              // 64 samples per waveform cycle
+    reload = BUSCLK_HZ / sampleRate;   // SysTick timing from bus clock
+    SysTick_SetReload(reload);
+    SysTick_Start();
+
+Silence:
+- S2_Audio_Silence():
+    SysTick_Stop();
+    DAC_OUT = (DAC_OUT & ~DAC_MASK);
+
+Likely quiz prompts:
+- “Which line outputs the sinusoid sample?”
+- “Why multiply frequency by 64?”
+- “Where are DAC pins configured?”
+
+============================================================
+9) Tone table, octave math, and song transposition
+============================================================
+Tone table:
+File: Songs.c
+- const uint32_t Tone_Tab[] = { ... };
+
+Octave shifting (important pattern):
+- base = idx % 7
+- shifted = base + 7*octave
+This matches the table layout: 7 note slots per octave group.
+
+Likely quiz prompts:
+- “Where do frequencies/reload values come from?”
+- “How does the code compute the tone index for different octaves?”
+
+============================================================
+10) PLL / bus clock (timing foundation)
+============================================================
+Files: PLL.c / PLL.h
+
+Key settings:
+- SYSDIV2 = 15 -> BUSCLK_HZ = 25,000,000 Hz (25MHz)
+
+ScaleFrom16MHz():
+- Scales values designed for 16MHz base (Tone_Tab and Min He delay calibration)
+  to the current bus clock.
+
+Likely quiz prompts:
+- “Where is the bus clock set?”
+- “Why do we need ScaleFrom16MHz()?”
+
+============================================================
+11) Super-fast “memorize these answers” list
+============================================================
+- Square wave line (System 1): PA2_MASKED ^= PA2_BIT;        (S1_Task)
+- Sinusoid sample output (System 2): DAC_OUT = ... Sine64[idx] ...; (S2_Task)
+- SysTick timer ISR: SysTick_Handler() -> SysTickTask();
+- Mode toggle: g_mode ^= 1;                                  (SW1 handler)
+- Octave cycle: g_octave = (g_octave + 1) % 3;               (SW2 in Piano)
+- Song cycle: g_song = (g_song + 1) % SONG_COUNT;            (SW2 in Auto)
+- Immediate autoplay restart trigger: g_forceExit = 1;
+- Release stops immediately: GPIO_PORTC_IBE_R |= 0xF0;        (both edges)
+- Songs stored in: mysong[][255] ending with 0,0
+
+============================================================
+12) Likely quiz question bank (practice)
+============================================================
+1) What exact line generates the square wave output?
+2) What exact line outputs a sinusoidal sample to the DAC?
+3) Where is SysTick used to satisfy the “timer interrupt” requirement?
+4) Where are the keys configured to interrupt on press AND release?
+5) Where is the Piano/Auto-play mode toggled?
+6) Where is the octave incremented and wrapped across 3 octaves?
+7) Where are songs stored, and how does the code detect end-of-song?
+8) How does the code restart immediately when SW2 changes song?
+9) Why does System 2 use sampleRate = noteHz * 64?
+10) Where is the bus clock set to 25MHz and why do we scale from 16MHz?
